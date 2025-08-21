@@ -1,0 +1,605 @@
+import React, { useMemo, useState } from "react";
+
+/**
+ * Detective's Path — Browser Prototype (Run-Error Fix + Full Logging + Tests)
+ *
+ * What changed vs. the previous canvas:
+ * - Removed any free variable named `log`. We now use `entries` (history) everywhere.
+ * - Every navigation writes a "Visited: <Node Title>" entry.
+ * - Every clue grant writes a "Found: <clue name>" entry and stores it in `found`.
+ * - Safe hub node fallback (never reads undefined node fields).
+ * - Added a small DEV Test Panel to sanity-check hidden-clue unlocks, scoring, and ranks.
+ */
+
+/** UI PRIMITIVES */
+function Badge({ children }) {
+  return (
+    <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium">
+      {children}
+    </span>
+  );
+}
+
+function Card({ title, children, footer }) {
+  return (
+    <div className="rounded-2xl shadow-md border bg-white p-4 md:p-6">
+      {title && (
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg md:text-xl font-semibold">{title}</h2>
+        </div>
+      )}
+      <div className="prose max-w-none text-sm md:text-base">{children}</div>
+      {footer && <div className="mt-4">{footer}</div>}
+    </div>
+  );
+}
+
+function ChoiceButton({ onClick, children, disabled }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className={`w-full text-left rounded-xl border px-3 py-2 text-sm md:text-base hover:shadow-sm active:scale-[0.99] transition ${
+        disabled ? "opacity-40 cursor-not-allowed" : "hover:bg-gray-50"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** HELPERS */
+const nicify = (s) => (s || "").split("_").join(" ");
+
+/** CASE DATA */
+const cases = [
+  {
+    id: "case1",
+    title: "Murder at the Manor",
+    difficulty: "Classic Locked-Room",
+    intro: [
+      `Wealthy art collector Charles Davenport is found dead in his study late Friday night. The room was locked from the inside; cause of death: a single stab wound to the chest.`,
+      `Four people were present at Davenport Manor: the wife (Margaret), the son (Edward), the assistant (Clara), and the business partner (Henry).`,
+    ],
+    suspects: [
+      { id: "margaret", name: "Margaret Davenport", summary: "Wife; in red silk gown; claims she was upstairs reading." },
+      { id: "edward", name: "Edward Davenport", summary: "Son; disinherited; drinking alone in the billiards room." },
+      { id: "clara", name: "Clara Whitmore", summary: "Assistant; dismissed at 8:45; in the library organizing correspondence." },
+      { id: "henry", name: "Henry Blackwood", summary: "Business partner; muddy shoes; calm demeanor." },
+    ],
+    nodes: {
+      start: {
+        title: "The Briefing",
+        text: [
+          "The study door was locked from the inside. Charles kept the only key on his pocket-watch chain.",
+          "A decorative letter opener lies by the body, wiped clean of prints.",
+          "One garden-facing window latch looks slightly bent.",
+        ],
+        choices: [
+          { to: "evidence", label: "Examine physical evidence" },
+          { to: "suspects", label: "Interview the suspects" },
+          { to: "timeline", label: "Reconstruct the timeline" },
+        ],
+      },
+      evidence: {
+        title: "Physical Evidence",
+        text: ["Where do you want to look first?"],
+        choices: [
+          { to: "evidence_lock", label: "Door & Lock", grants: ["lock_intact", "key_on_watch" ] },
+          { to: "evidence_window", label: "Windows", grants: ["window_bent_latch", "mud_smudge_sill" ] },
+          { to: "evidence_weapon", label: "Weapon", grants: ["weapon_letter_opener", "fibers_red_on_hilt" ] },
+          { to: "evidence_body", label: "Body", grants: ["single_stab_chest", "no_defensive_wounds", "calm_expression" ] },
+          { to: "hub", label: "Back to case hub" },
+        ],
+      },
+      evidence_lock: {
+        title: "Door & Lock",
+        text: [
+          "The frame splintered when the door was forced, but the lock mechanism itself is intact.",
+          "Charles' pocket watch with the study key is in his vest pocket — the key still attached.",
+        ],
+        choices: [ { to: "evidence", label: "Inspect more evidence" }, { to: "hub", label: "Back to case hub" } ],
+      },
+      evidence_window: {
+        title: "Windows",
+        text: [
+          "The garden-facing window latch is slightly bent — as if forced earlier.",
+          "A faint mud smudge rests on the sill; the grounds were wet from earlier rain.",
+        ],
+        choices: [ { to: "evidence", label: "Inspect more evidence" }, { to: "hub", label: "Back to case hub" } ],
+      },
+      evidence_weapon: {
+        title: "Weapon",
+        text: [
+          "The letter opener from Charles' desk is sharp and wiped clean of prints.",
+          "Near the hilt, a faint tuft of red fibers clings to the metal.",
+        ],
+        choices: [ { to: "evidence", label: "Inspect more evidence" }, { to: "hub", label: "Back to case hub" } ],
+      },
+      evidence_body: {
+        title: "The Body",
+        text: [
+          "Single stab wound to the chest.",
+          "No defensive wounds. Charles' expression is oddly calm.",
+        ],
+        choices: [ { to: "evidence", label: "Inspect more evidence" }, { to: "hub", label: "Back to case hub" } ],
+      },
+      suspects: {
+        title: "Suspects",
+        text: ["Who do you want to interview?"],
+        choices: [
+          { to: "sus_margaret", label: "Margaret (Wife)", grants: ["margaret_red_gown"] },
+          { to: "sus_edward", label: "Edward (Son)", grants: ["edward_drunk", "edward_no_red_fibers"] },
+          { to: "sus_clara", label: "Clara (Assistant)", grants: ["clara_dismissed_845", "clara_navy_dress"] },
+          { to: "sus_henry", label: "Henry (Partner)", grants: ["henry_mud_shoes"] },
+          { to: "hub", label: "Back to case hub" },
+        ],
+      },
+      sus_margaret: {
+        title: "Interview: Margaret",
+        text: [
+          "She insists she was reading upstairs until the scream. Arrived at the door at 9:05.",
+          "Her red silk evening gown stands out. She dodges questions about marital problems.",
+        ],
+        choices: [ { to: "suspects", label: "Interview someone else" }, { to: "hub", label: "Back to case hub" } ],
+      },
+      sus_edward: {
+        title: "Interview: Edward",
+        text: [
+          "He reeks of whiskey and is belligerent about the will. Claims he was alone in the billiards room.",
+          "Sleeves rolled up; no sign of red fibers.",
+        ],
+        choices: [ { to: "suspects", label: "Interview someone else" }, { to: "hub", label: "Back to case hub" } ],
+      },
+      sus_clara: {
+        title: "Interview: Clara",
+        text: [
+          "She says Charles dismissed her at 8:45. She felt something was weighing on him but didn't pry.",
+          "Navy dress; anxious but cooperative.",
+        ],
+        choices: [ { to: "suspects", label: "Interview someone else" }, { to: "hub", label: "Back to case hub" } ],
+      },
+      sus_henry: {
+        title: "Interview: Henry",
+        text: [
+          "Henry is measured and calm. He says he was on the phone in the drawing room, then helped break the door at 9:10.",
+          "There is dried mud on his shoes; he says he stepped into the garden earlier to smoke.",
+        ],
+        choices: [ { to: "suspects", label: "Interview someone else" }, { to: "hub", label: "Back to case hub" } ],
+      },
+      timeline: {
+        title: "Timeline",
+        text: [
+          "8:30 PM — Dinner ends. Charles goes to his study to review papers.",
+          "8:45 PM — Clara says Charles dismissed her. He was alive.",
+          "9:00 PM — The maid hears a scream from the study.",
+          "9:05 PM — Margaret arrives at the locked door.",
+          "9:10 PM — Edward & Henry break down the door; Charles is dead.",
+        ],
+        choices: [ { to: "hub", label: "Back to case hub" } ],
+      },
+      hidden: {
+        title: "Hidden Clue Search",
+        text: [
+          "A torn piece of red silk is caught on the bent window latch outside the study.",
+          "The mud trail in the garden leads toward the house, not away — as if someone came in that way.",
+          "The wound angle suggests the killer stood close and face-to-face.",
+        ],
+        choices: [ { to: "hub", label: "Back to case hub" } ],
+        grants: ["silk_on_latch", "mud_trail_toward_house", "wound_face_to_face"],
+      },
+    },
+    correct: "margaret",
+    solutionNotes: [
+      "Motive: impending divorce, loss of wealth.",
+      "Means: decorative letter opener; victim unsuspecting (no defensive wounds).",
+      "Method: slipped out via garden window after the attack; red silk snagged on latch.",
+      "Mislead: Henry's mud suggested escape, but trail direction shows entry not exit.",
+    ],
+  },
+];
+
+/** ENGINE */
+function useCaseEngine(activeCaseId = "case1") {
+  const theCase = useMemo(() => cases.find((c) => c.id === activeCaseId), [activeCaseId]);
+  const [nodeId, setNodeId] = useState("start");
+  const [found, setFound] = useState(() => new Set());
+  const [entries, setEntries] = useState([]); // history log of visits + clues
+  const [showAccuse, setShowAccuse] = useState(false);
+  const [verdict, setVerdict] = useState(null); // { correct, explanation, reasoning }
+
+  function grant(items = []) {
+    if (!items?.length) return;
+    setFound((prev) => {
+      const next = new Set(prev);
+      items.forEach((k) => next.add(k));
+      return next;
+    });
+    setEntries((prev) => [
+      ...prev,
+      ...items.map((k) => `Found: ${nicify(k)}`),
+    ]);
+  }
+
+  function go(to, opts = {}) {
+    // Apply any clue grants first
+    if (opts.grants) grant(opts.grants);
+
+    // Move + log visit with the target node's title
+    const target = theCase.nodes[to] || { title: to };
+    setNodeId(to);
+    setEntries((prev) => [...prev, `Visited: ${target.title}`]);
+
+    // Auto-grant hidden node clues
+    if (to === "hidden") {
+      const hiddenNode = theCase.nodes.hidden;
+      if (hiddenNode?.grants) grant(hiddenNode.grants);
+    }
+  }
+
+  function reset() {
+    setNodeId("start");
+    setFound(new Set());
+    setEntries([]);
+    setShowAccuse(false);
+    setVerdict(null);
+  }
+
+  const canSearchHidden = useMemo(() => {
+    const f = found;
+    const hasFibers = f.has("fibers_red_on_hilt");
+    const hasWindow = f.has("window_bent_latch");
+    const hasMudShoes = f.has("henry_mud_shoes");
+    const hasBodyCalm = f.has("no_defensive_wounds") || f.has("calm_expression");
+    const pivotCount = [hasFibers, hasWindow, hasMudShoes || hasBodyCalm].filter(Boolean).length;
+    return pivotCount >= 2;
+  }, [found]);
+
+  const score = useMemo(() => {
+    const base = found.size;
+    const hiddenBonus = found.has("silk_on_latch") ? 3 : 0;
+    return base + hiddenBonus;
+  }, [found]);
+
+  const rank = useMemo(() => {
+    if (score >= 14) return "Master Detective";
+    if (score >= 10) return "Seasoned Sleuth";
+    if (score >= 6) return "Rising Investigator";
+    return "Rookie";
+  }, [score]);
+
+  function makeAccusation(suspectId, reasoning) {
+    const correct = suspectId === theCase.correct;
+    const explanation = correct
+      ? [
+          "You nailed it. The red fibers match Margaret's gown.",
+          "Hidden search reveals torn silk on the latch and the mud trail leading toward the house.",
+          "Face-to-face wound angle plus no defensive wounds indicates trust before the strike.",
+          ...theCase.solutionNotes,
+        ]
+      : [
+          "Not quite. Reconsider the red fibers on the hilt and who was wearing red that night.",
+          "The garden mud direction matters — it points toward entry, not escape.",
+          "Locked-room trick likely used the garden window; who could plausibly slip out and return?",
+        ];
+    setVerdict({ correct, explanation, reasoning });
+    setShowAccuse(false);
+    setNodeId("start");
+  }
+
+  return {
+    theCase,
+    nodeId,
+    setNodeId,
+    go,
+    found,
+    entries,
+    canSearchHidden,
+    score,
+    rank,
+    showAccuse,
+    setShowAccuse,
+    verdict,
+    makeAccusation,
+    reset,
+  };
+}
+
+/** PURE TEST HELPERS (for the DEV test panel) */
+function computeCanSearchHidden(foundArr) {
+  const f = new Set(foundArr);
+  const hasFibers = f.has("fibers_red_on_hilt");
+  const hasWindow = f.has("window_bent_latch");
+  const hasMudShoes = f.has("henry_mud_shoes");
+  const hasBodyCalm = f.has("no_defensive_wounds") || f.has("calm_expression");
+  const pivotCount = [hasFibers, hasWindow, hasMudShoes || hasBodyCalm].filter(Boolean).length;
+  return pivotCount >= 2;
+}
+function computeScore(foundArr) {
+  const f = new Set(foundArr);
+  const base = f.size;
+  const hiddenBonus = f.has("silk_on_latch") ? 3 : 0;
+  return base + hiddenBonus;
+}
+function computeRank(score) {
+  if (score >= 14) return "Master Detective";
+  if (score >= 10) return "Seasoned Sleuth";
+  if (score >= 6) return "Rising Investigator";
+  return "Rookie";
+}
+
+/** MAIN PANELS */
+function CaseHub({ engine }) {
+  const { theCase, nodeId, go, found, entries, canSearchHidden, setShowAccuse } = engine;
+  const node = theCase.nodes[nodeId] || { title: "Case Hub", text: ["Choose your next step."], choices: [] };
+
+  return (
+    <div className="grid gap-4 md:grid-cols-3">
+      <div className="md:col-span-2 space-y-4">
+        <Card title={theCase.title}>
+          <p className="mt-0"><Badge>{theCase.difficulty}</Badge></p>
+          {theCase.intro.map((p, i) => (
+            <p key={i}>{p}</p>
+          ))}
+        </Card>
+
+        <Card title={node.title}>
+          {node.text?.map((t, i) => (
+            <p key={i}>{t}</p>
+          ))}
+
+          <div className="mt-4 grid gap-2">
+            {(node.choices || []).map((c, idx) => (
+              <ChoiceButton
+                key={idx}
+                onClick={() => go(c.to, { grants: c.grants })}
+              >
+                {c.label}
+              </ChoiceButton>
+            ))}
+
+            {/* Dynamic hub options */}
+            {nodeId !== "start" && (
+              <ChoiceButton onClick={() => go("start")}>Back to case hub</ChoiceButton>
+            )}
+
+            {canSearchHidden && (
+              <ChoiceButton onClick={() => go("hidden")}>
+                Search for hidden clues
+              </ChoiceButton>
+            )}
+
+            <ChoiceButton onClick={() => setShowAccuse(true)}>
+              Make an accusation
+            </ChoiceButton>
+          </div>
+        </Card>
+      </div>
+
+      <div className="space-y-4">
+        <Card title="Suspects">
+          <ul className="mt-2 space-y-2">
+            {theCase.suspects.map((s) => (
+              <li key={s.id} className="rounded-lg border p-2">
+                <div className="font-medium">{s.name}</div>
+                <div className="text-xs opacity-80">{s.summary}</div>
+              </li>
+            ))}
+          </ul>
+        </Card>
+
+        <Card title="Case Log (Visits + Clues)">
+          {entries.length === 0 ? (
+            <p className="opacity-70">No entries yet. Your notes will appear here.</p>
+          ) : (
+            <ol className="list-decimal pl-5 space-y-1">
+              {entries.map((l, i) => (
+                <li key={i}>{l}</li>
+              ))}
+            </ol>
+          )}
+        </Card>
+
+        <Card title="Clues Found">
+          <div className="flex flex-wrap gap-2">
+            {[...found].map((f) => (
+              <Badge key={f}>{nicify(f)}</Badge>
+            ))}
+            {found.size === 0 && <p className="opacity-70">None yet.</p>}
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function AccuseModal({ open, onClose, suspects, onSubmit }) {
+  const [suspect, setSuspect] = useState("");
+  const [reason, setReason] = useState("");
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div className="w-full max-w-xl rounded-2xl bg-white p-4 md:p-6 shadow-lg border">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-lg md:text-xl font-semibold">Make Your Accusation</h3>
+          <button className="text-sm opacity-70 hover:opacity-100" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        <div className="space-y-3">
+          <div>
+            <label className="text-sm font-medium">Suspect</label>
+            <select
+              className="mt-1 w-full rounded-lg border px-3 py-2"
+              value={suspect}
+              onChange={(e) => setSuspect(e.target.value)}
+            >
+              <option value="" disabled>
+                Select a suspect
+              </option>
+              {suspects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-sm font-medium">Reasoning (optional)</label>
+            <textarea
+              className="mt-1 w-full rounded-lg border px-3 py-2 min-h-[100px]"
+              placeholder="What led you to this conclusion?"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </div>
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button className="rounded-lg border px-3 py-2" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className="rounded-lg bg-black text-white px-3 py-2"
+            onClick={() => {
+              if (!suspect) return;
+              onSubmit(suspect, reason);
+            }}
+          >
+            Accuse
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function VerdictPanel({ verdict, score, rank, onReset, details }) {
+  if (!verdict) return null;
+  return (
+    <div className={`rounded-2xl border p-4 md:p-6 ${verdict.correct ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200"}`}>
+      <div className="flex items-center justify-between">
+        <h3 className="text-lg md:text-xl font-semibold">{verdict.correct ? "Verdict: Correct" : "Verdict: Incorrect"}</h3>
+        <div className="text-sm"><Badge>Score: {score}</Badge> <Badge>{rank}</Badge></div>
+      </div>
+      {verdict.reasoning && verdict.reasoning.trim() && (
+        <div className="mt-3">
+          <div className="text-xs uppercase tracking-wide opacity-70">Your reasoning</div>
+          <p className="mt-1">{verdict.reasoning}</p>
+        </div>
+      )}
+      <div className="mt-4 space-y-2">
+        {verdict.explanation.map((e, i) => (
+          <p key={i} className="text-sm md:text-base">{e}</p>
+        ))}
+        <details className="mt-2">
+          <summary className="cursor-pointer text-sm">Show full solution notes</summary>
+          <ul className="list-disc pl-5 mt-2 text-sm">
+            {details.map((d, i) => (<li key={i}>{d}</li>))}
+          </ul>
+        </details>
+      </div>
+      <div className="mt-4 flex gap-2">
+        <button className="rounded-lg border px-3 py-2" onClick={onReset}>Play Again</button>
+      </div>
+    </div>
+  );
+}
+
+/** DEV TESTS */
+function TestPanel() {
+  const tests = [
+    {
+      name: "Hidden search locked with empty clues",
+      run: () => computeCanSearchHidden([]) === false,
+    },
+    {
+      name: "Hidden search unlocks with fibers + window",
+      run: () => computeCanSearchHidden(["fibers_red_on_hilt", "window_bent_latch"]) === true,
+    },
+    {
+      name: "Hidden bonus adds to score",
+      run: () => computeScore(["silk_on_latch"]) >= 4, // base(1)+bonus(3)
+    },
+    {
+      name: "Rank thresholds hold",
+      run: () => computeRank(0) === "Rookie" && computeRank(6) === "Rising Investigator",
+    },
+  ];
+  const passed = tests.map((t) => ({ name: t.name, ok: t.run() }));
+  return (
+    <Card title="DEV • Test Cases">
+      <ul className="space-y-1 text-sm">
+        {passed.map((p, i) => (
+          <li key={i} className={p.ok ? "text-green-700" : "text-red-700"}>
+            {p.ok ? "✔" : "✖"} {p.name}
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+/** APP */
+export default function App() {
+  const engine = useCaseEngine("case1");
+  const { theCase, nodeId, go, score, rank, showAccuse, setShowAccuse, verdict, makeAccusation, reset } = engine;
+
+  return (
+    <div className="min-h-dvh bg-gray-100">
+      <header className="sticky top-0 z-40 border-b bg-white/80 backdrop-blur">
+        <div className="mx-auto max-w-6xl px-4 py-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-black text-white font-bold">DP</span>
+            <div>
+              <div className="text-base md:text-lg font-semibold">Detective's Path</div>
+              <div className="text-xs opacity-70">Choice-based mystery game • Browser prototype</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 text-sm">
+            <Badge>Score: {score}</Badge>
+            <Badge>{rank}</Badge>
+            <button className="ml-2 rounded-lg border px-3 py-1.5" onClick={reset}>Reset</button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 py-6 space-y-4">
+        <TestPanel />
+
+        {verdict && (
+          <VerdictPanel
+            verdict={verdict}
+            score={score}
+            rank={rank}
+            onReset={reset}
+            details={theCase.solutionNotes}
+          />
+        )}
+
+        {!verdict && (
+          <>
+            <CaseHub engine={engine} />
+          </>
+        )}
+      </main>
+
+      <AccuseModal
+        open={showAccuse}
+        onClose={() => setShowAccuse(false)}
+        suspects={theCase.suspects}
+        onSubmit={(sus, why) => makeAccusation(sus, why)}
+      />
+
+      <footer className="mt-12 border-t bg-white">
+        <div className="mx-auto max-w-6xl px-4 py-6 text-xs opacity-70">
+          <div>Prototype tips:</div>
+          <ul className="list-disc pl-5 mt-1 space-y-1">
+            <li>Every screen you visit and every clue you discover is recorded in the Case Log.</li>
+            <li>Hidden clues unlock after key pivots (e.g., red fibers + bent window).</li>
+            <li>Accuse anytime, but you'll score better after uncovering hidden clues.</li>
+          </ul>
+        </div>
+      </footer>
+    </div>
+  );
+}
